@@ -1,0 +1,110 @@
+name: Build TRANCEL Rider APK
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: trancel-rider-build
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Find TRANCEL Rider project
+        id: project
+        run: |
+          mkdir -p extracted
+          for f in *.zip; do
+            if [ -f "$f" ]; then
+              unzip -q -o "$f" -d "extracted/$(basename "$f" .zip)"
+            fi
+          done
+          best=""
+          while IFS= read -r pf; do
+            d=$(dirname "$pf")
+            if [ -f "$d/assets/icon.png" ] && [ -f "$d/lib/main.dart" ]; then best="$d"; fi
+          done < <( (grep -rl --include=pubspec.yaml --exclude-dir=extracted "^name: trancel_rider" . | sort -V; grep -rl --include=pubspec.yaml "^name: trancel_rider" extracted | sort -V) )
+          if [ -z "$best" ]; then
+            echo "No complete trancel_rider project found (needs assets/icon.png). Upload the ZIP file, not loose files."
+            exit 1
+          fi
+          echo "Found project: $best"
+          echo "dir=$best" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Prepare Android folder
+        working-directory: ${{ steps.project.outputs.dir }}
+        run: |
+          flutter create --project-name trancel_rider --platforms=android --org com.trancel tmp_app
+          rm -rf android
+          cp -r tmp_app/android ./android
+          rm -rf tmp_app
+          sed -i 's#<application#<uses-permission android:name="android.permission.INTERNET"/>\n    <application#' android/app/src/main/AndroidManifest.xml
+          sed -i 's/android:label="[^"]*"/android:label="TRANCEL Rider"/' android/app/src/main/AndroidManifest.xml
+          sed -i 's/minSdk = flutter.minSdkVersion/minSdk = 23/;s/minSdkVersion flutter.minSdkVersion/minSdkVersion 23/' android/app/build.gradle*
+          sed -i '/^android {/a\    lint {\n        checkReleaseBuilds = false\n        abortOnError = false\n    }' android/app/build.gradle*
+
+      - name: Project patches (permissions etc.)
+        working-directory: ${{ steps.project.outputs.dir }}
+        run: |
+          if [ -f tool/patch_android.sh ]; then bash tool/patch_android.sh; fi
+
+      - name: Use fixed signing key
+        run: |
+          mkdir -p ~/.android
+          echo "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" | base64 -d > ~/.android/debug.keystore
+          keytool -list -keystore ~/.android/debug.keystore -storepass android | grep -i "androiddebugkey"
+
+      - name: Get packages and icon
+        working-directory: ${{ steps.project.outputs.dir }}
+        run: |
+          flutter pub get
+          dart run flutter_launcher_icons
+
+      - name: Build debug APK
+        working-directory: ${{ steps.project.outputs.dir }}
+        run: flutter build apk --debug
+
+      - name: Build release APK
+        working-directory: ${{ steps.project.outputs.dir }}
+        run: flutter build apk --release
+
+      - name: Re-sign release APK with the fixed key
+        working-directory: ${{ steps.project.outputs.dir }}
+        run: |
+          AS=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)/apksigner
+          cd build/app/outputs/flutter-apk
+          "$AS" sign --ks "$HOME/.android/debug.keystore" --ks-pass pass:android --key-pass pass:android --ks-key-alias androiddebugkey --out app-release-resigned.apk app-release.apk
+          mv app-release-resigned.apk app-release.apk
+
+      - name: Show APK signing key
+        working-directory: ${{ steps.project.outputs.dir }}
+        run: |
+          AS=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)/apksigner
+          for f in release debug; do
+            echo "== $f APK =="
+            "$AS" verify --print-certs build/app/outputs/flutter-apk/app-$f.apk | grep -E "SHA-1"
+          done
+
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          if-no-files-found: warn
+          name: TRANCEL-Rider-APK
+          retention-days: 30
+          path: |
+            ${{ steps.project.outputs.dir }}/build/app/outputs/flutter-apk/app-release.apk
+            ${{ steps.project.outputs.dir }}/build/app/outputs/flutter-apk/app-debug.apk
