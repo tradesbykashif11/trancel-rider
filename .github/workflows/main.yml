@@ -11,6 +11,11 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      # Private upload key for the Play Store bundle. Add these three in GitHub: Settings > Secrets and variables > Actions.
+      KS_B64: ${{ secrets.UPLOAD_KEYSTORE_BASE64 }}
+      KS_PASS: ${{ secrets.UPLOAD_KEYSTORE_PASSWORD }}
+      KS_ALIAS: ${{ secrets.UPLOAD_KEY_ALIAS }}
     steps:
       - uses: actions/checkout@v4
 
@@ -80,7 +85,7 @@ jobs:
 
       - name: Build release APK
         working-directory: ${{ steps.project.outputs.dir }}
-        run: flutter build apk --release
+        run: flutter build apk --release --obfuscate --split-debug-info=build/symbols
 
       - name: Re-sign release APK with the fixed key
         working-directory: ${{ steps.project.outputs.dir }}
@@ -89,6 +94,15 @@ jobs:
           cd build/app/outputs/flutter-apk
           "$AS" sign --ks "$HOME/.android/debug.keystore" --ks-pass pass:android --key-pass pass:android --ks-key-alias androiddebugkey --out app-release-resigned.apk app-release.apk
           mv app-release-resigned.apk app-release.apk
+
+      - name: Play Store bundle (AAB), signed with your private upload key
+        if: ${{ env.KS_B64 != '' }}
+        working-directory: ${{ steps.project.outputs.dir }}
+        run: |
+          flutter build appbundle --release --obfuscate --split-debug-info=build/symbols
+          echo "$KS_B64" | base64 -d > "$RUNNER_TEMP/upload.jks"
+          jarsigner -keystore "$RUNNER_TEMP/upload.jks" -storepass "$KS_PASS" -keypass "$KS_PASS" -sigalg SHA256withRSA -digestalg SHA-256 build/app/outputs/bundle/release/app-release.aab "$KS_ALIAS"
+          rm -f "$RUNNER_TEMP/upload.jks"
 
       - name: Show APK signing key
         working-directory: ${{ steps.project.outputs.dir }}
@@ -108,3 +122,4 @@ jobs:
           path: |
             ${{ steps.project.outputs.dir }}/build/app/outputs/flutter-apk/app-release.apk
             ${{ steps.project.outputs.dir }}/build/app/outputs/flutter-apk/app-debug.apk
+            ${{ steps.project.outputs.dir }}/build/app/outputs/bundle/release/app-release.aab
